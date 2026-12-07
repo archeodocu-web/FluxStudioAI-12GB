@@ -1,0 +1,53 @@
+THIRD-PARTY SOFTWARE AND MODEL NOTICES
+======================================
+
+Flux Studio AI is an independent local front-end. It downloads upstream binaries
+and model weights at user request. Those third-party components keep their own
+licenses and terms. Consult the corresponding upstream repository before use.
+
+1. stable-diffusion.cpp
+   Project: https://github.com/leejet/stable-diffusion.cpp
+   License: MIT License (upstream project)
+   Purpose: Image-generation runtime, downloaded as a Windows Vulkan release.
+
+2. llama.cpp
+   Project: https://github.com/ggml-org/llama.cpp
+   License: MIT License (upstream project)
+   Purpose: Local OpenAI-compatible chat server, downloaded as a Windows Vulkan release.
+
+3. FLUX.2 Klein 9B and FLUX.2 Klein Base 9B GGUF
+   Repositories:
+   https://huggingface.co/leejet/FLUX.2-klein-9B-GGUF
+   https://huggingface.co/leejet/FLUX.2-klein-base-9B-GGUF
+   The quantized files follow the original Black Forest Labs model license.
+   Review the model-specific license and terms before use:
+   https://huggingface.co/black-forest-labs/FLUX.2-klein-9B
+   https://huggingface.co/black-forest-labs/FLUX.2-klein-base-9B
+
+4. Qwen3 8B text encoder
+   Repository: https://huggingface.co/unsloth/Qwen3-8B-GGUF
+   The repository identifies the GGUF conversion as Apache License 2.0. Review
+   the original model and conversion notices in the repository.
+
+5. FLUX.2 VAE
+   Repository: https://huggingface.co/nvidia/PiD
+   The repository identifies the PiD package with the NVIDIA Source Code License
+   v1 (NSCLv1). Its stated terms limit use of the work and derivative works to
+   non-commercial research or evaluation purposes. Review the license before use.
+
+6. Qwen-Image 2.1 Turbo GGUF and VAE
+   GGUF: https://huggingface.co/leejet/Qwen-Image-2.1-GGUF
+   VAE:  https://huggingface.co/Comfy-Org/Qwen-Image-2.1
+   Review the Qwen Research License and all model-specific terms.
+
+7. Qwen3-VL 8B text encoder and vision projector
+   Repository: https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF
+   Review the Qwen license/readme in the repository.
+
+8. Qwen3.5 9B chat model and mmproj
+   Repository: https://huggingface.co/nace-ai/Qwen3.5-9B-GGUF
+   The repository identifies its GGUF conversion as Apache License 2.0. Review
+   the original Qwen3.5 model license and conversion notices.
+
+Flux Studio AI is not affiliated with or endorsed by AMD, NVIDIA, Black Forest
+Labs, Alibaba/Qwen, llama.cpp or stable-diffusion.cpp maintainers.

@@ -1,0 +1,38 @@
+Flux Studio AI 2.1 – Rework V5.2 Fixed Reference
+Build date: 2026-12-07
+Target: Windows x64 GUI, Go 1.23+, CGO disabled
+
+Output executable: FluxStudio_Rework_v5_2.exe
+Window title: Flux Studio AI 2.1 – Chat Edition
+
+Repairs and behavior:
+- Exactly one system message is sent at messages[0] for the Qwen3.5
+  llama.cpp Jinja template.
+- One conversation transcript and one chat input control.
+- Natural conversation remains supported for questions/status/discussion.
+- Explicit image generation/edit directions produce a [BILDAUFTRAG] and
+  auto-start the selected local image engine.
+- If Qwen's chat response omits [BILDAUFTRAG], a dedicated prompt-compiler
+  call converts the latest user request and conversation context into an
+  executable English image prompt. A direct prompt fallback is retained.
+- The selected input image remains the fixed reference across generations and is restored across restarts.
+- Generated outputs update only the last-output pane and never replace the input.
+- The selected image path is saved under %LOCALAPPDATA%\FluxStudio\selected-reference.txt.
+- To use an output as a new reference, the user must select it explicitly.
+- Preview rendering uses CreateDIBSection and RtlMoveMemory; preview UI
+  updates from worker goroutines are posted back to the main UI thread.
+- Three existing image model profiles, Vulkan paths, model directories,
+  output folder, diagnostics and debug export are retained.
+
+Verification in this environment:
+- gofmt: passed.
+- GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build: passed.
+- GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...: passed.
+- Application icon embedded; Windows PE32+ x64 executable created.
+
+Not verified in this environment:
+- Native GUI execution on Windows.
+- Live Qwen3.5 conversation on the user's PC.
+- Actual image generation/editing on the user's AMD RX 9060 XT.
+
+V5.2 verification: fixed input/output separation implemented in main_windows.go.

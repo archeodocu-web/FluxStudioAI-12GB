@@ -1,0 +1,25 @@
+Flux Studio AI 2.1 – Rework V5.2 Fixed Reference
+
+Änderung in V5.2:
+- Das ausgewählte Eingabebild bleibt über mehrere Generierungen hinweg als
+  feste Referenz gesetzt.
+- Das zuletzt erzeugte Bild wird nur in „Letztes Ergebnis“ angezeigt und
+  ersetzt das Eingabebild nicht mehr automatisch.
+- Folgeaufträge verwenden weiterhin das ursprünglich ausgewählte Eingabebild.
+- Die Auswahl wird über Programmneustarts hinweg gespeichert, wenn die Quelldatei
+  unter demselben Pfad erreichbar bleibt.
+- Soll ein Ergebnis als neue Referenz dienen, muss es bewusst über
+  „Bild auswählen …“ ausgewählt werden.
+- Beim Neustart wird das letzte Ergebnis weiterhin rechts als letztes Ergebnis
+  gefunden; es wird nicht automatisch links als Eingabebild gesetzt.
+
+Beibehalten: Chat-Funktionen, drei Bildmodell-Profile, vorhandene Vulkan-Engines,
+Modellpfade, Ausgabeordner, GPU-/RAM-Anzeige und Debug-Protokoll.
+
+Vorherige V5.1-Änderungen:
+- Natürlicher Chat bleibt erhalten: reine Fragen und Gesprächswünsche werden
+  normal beantwortet und lösen keine Bildgenerierung aus.
+- Konkrete Bildwünsche werden als ausführbare Bildaufträge behandelt.
+- Vorschau verwendet CreateDIBSection + RtlMoveMemory.
+- Chat sendet weiterhin genau eine Systemnachricht an Position 0.
+- Ein einziges Chatfenster, ein Gesprächsverlauf, ein Eingabefeld.
