@@ -36,14 +36,13 @@ import (
 )
 
 const (
-	appTitle            = "Flux Studio AI 2.1 – Chat Edition"
+	appTitle            = "Flux Studio AI 3.0 – Local Studio"
 	wmDestroy           = 0x0002
 	wmSize              = 0x0005
 	wmCommand           = 0x0111
 	wmSetFont           = 0x0030
 	wmAppUpdate         = 0x8001
 	wmAppLog            = 0x8002
-	wmAppAutoGenerate   = 0x8003
 	wmAppPreview        = 0x8004
 	wsOverlapped        = 0x00CF0000
 	wsVisible           = 0x10000000
@@ -61,6 +60,10 @@ const (
 	cbAddString         = 0x0143
 	cbSetCurSel         = 0x014E
 	cbGetCurSel         = 0x0147
+	cbGetLBText         = 0x0148
+	cbGetLBTextLen      = 0x0149
+	cbResetContent      = 0x014B
+	cbnSelChange        = 1
 	mfString            = 0x0000
 	mfChecked           = 0x0008
 	tpmReturnCmd        = 0x0100
@@ -101,11 +104,21 @@ const (
 	idChatLamp          = 1025
 	idImageLamp         = 1026
 	idDebugSave         = 1027
+	idChatModelSelect   = 1028
+	idAspectRatio       = 1029
+	idUninstallImage    = 1030
+	idUninstallChat     = 1031
+	chatMenuBase        = 1500
 	wmTimer             = 0x0113
 	wmCtlColorStatic    = 0x0138
 	colorGreen          = 0x0000A000
 	previewRefreshTimer = 2
 )
+
+type resolutionOption struct {
+	Width  int
+	Height int
+}
 
 var (
 	user32               = syscall.NewLazyDLL("user32.dll")
@@ -174,6 +187,7 @@ var (
 	chatTranscript                                                        string
 	currentPrompt                                                         string
 	selectedModel                                                         int
+	imageResolutionOptions                                                []resolutionOption
 	uiGPUInfo                                                             string
 	chatLampHWND, imageLampHWND                                           uintptr
 )
@@ -265,6 +279,67 @@ type imageModel struct {
 	CFG, Sigmas                 string
 	NeedsVision                 bool
 }
+
+type chatModelProfile struct {
+	Name             string
+	ModelFiles       []modelFile
+	ModelFile        string // first shard; llama.cpp discovers the remaining numbered shards
+	ProjectorFile    string
+	ProjectorURL     string
+	ProjectorMin     int64
+	RequiredRAMBytes uint64
+	VRAMFreeTarget   string // llama.cpp --fit-target in MiB; 4096 leaves ~12 GiB on a 16-GiB card
+}
+
+var chatModelProfiles = []chatModelProfile{
+	{
+		Name:      "Qwen4 35B-A3B Q4_K_M",
+		ModelFile: "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+		ModelFiles: []modelFile{
+			{"Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7c/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf?download=true", 10_000_000},
+			{"Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7c/Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf?download=true", 24_000_000_000},
+			{"Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7c/Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf?download=true", 4_200_000_000},
+		},
+		ProjectorFile:    "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+		ProjectorURL:     "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/3491e7c/mmproj-Qwen4-35B-A3B-Q8_0.gguf?download=true",
+		ProjectorMin:     580_000_000,
+		RequiredRAMBytes: 48 * 1024 * 1024 * 1024,
+		VRAMFreeTarget:   "4096",
+	},
+	{
+		Name:      "Qwen3.5 9B IQ4_XS",
+		ModelFile: "Qwen3.5-9B-IQ4_XS-5.2GB.gguf",
+		ModelFiles: []modelFile{
+			{"Qwen3.5-9B-IQ4_XS-5.2GB.gguf", "https://huggingface.co/nace-ai/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-IQ4_XS-5.2GB.gguf?download=true", 5_000_000_000},
+		},
+		ProjectorFile:    "mmproj-bf16.gguf",
+		ProjectorURL:     "https://huggingface.co/nace-ai/Qwen3.5-9B-GGUF/resolve/main/mmproj-bf16.gguf?download=true",
+		ProjectorMin:     900_000_000,
+		RequiredRAMBytes: 12 * 1024 * 1024 * 1024,
+		VRAMFreeTarget:   "4096",
+	},
+}
+
+var selectedChatProfile = 0
+
+func currentChatProfile() chatModelProfile {
+	if selectedChatProfile < 0 || selectedChatProfile >= len(chatModelProfiles) {
+		selectedChatProfile = len(chatModelProfiles) - 1
+	}
+	return chatModelProfiles[selectedChatProfile]
+}
+
+func chatProfileReady(profile chatModelProfile) bool {
+	for _, f := range profile.ModelFiles {
+		st, err := os.Stat(filepath.Join(modelDir, f.Name))
+		if err != nil || st.Size() < f.MinSize {
+			return false
+		}
+	}
+	st, err := os.Stat(filepath.Join(modelDir, profile.ProjectorFile))
+	return err == nil && st.Size() >= profile.ProjectorMin && locateExecutable(chatEngineDir, "llama-server.exe") != "" && locateExecutable(chatEngineDir, "ggml-vulkan.dll") != ""
+}
+
 type apiMessage struct {
 	Role    string `json:"role"`
 	Content any    `json:"content"`
@@ -291,32 +366,36 @@ type chatResponse struct {
 }
 
 const (
-	chatModelFile           = "Qwen3.5-9B-IQ4_XS-5.2GB.gguf"
-	chatModelURL            = "https://huggingface.co/nace-ai/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-IQ4_XS-5.2GB.gguf?download=true"
-	chatModelMin      int64 = 5_000_000_000
-	chatProjectorFile       = "mmproj-bf16.gguf"
-	chatProjectorURL        = "https://huggingface.co/nace-ai/Qwen3.5-9B-GGUF/resolve/main/mmproj-bf16.gguf?download=true"
-	chatProjectorMin  int64 = 900_000_000
-	// llama.cpp --fit-target is the free-memory margin in MiB. On a 16-GiB
-	// card this targets about 5 GiB for model + context + compute; mmproj stays CPU-side.
-	chatVRAMFreeTarget = "11264"
-	imageVRAMTarget    = "5.75"
-	appBuildLabel      = "REWORK V5.2 FIXED-REFERENCE · AUTO-IMAGE · DIBSECTION PREVIEWS"
-	chatImageMaxBytes  = 20 * 1024 * 1024
-	chatSystemPrompt   = `Du bist Flux Studio, der lokale Assistent für Bildgenerierung und Bildbearbeitung. Antworte auf Deutsch und führe ein natürliches Gespräch. Verwende das vom Nutzer ausgewählte Eingabebild als feste, unveränderte Referenz. Ein neu erzeugtes Ergebnis ersetzt dieses Eingabebild niemals automatisch. Folgeaufträge beziehen sich standardmäßig weiterhin auf die feste Eingabereferenz; nur wenn der Nutzer ausdrücklich ein anderes Bild auswählt, ändert sich die Referenz. Eine konkrete Anweisung zu Farben, Palette, Licht, Hintergrund, Stil, Motiv, Details oder Komposition ist ein ausführbarer Bildauftrag – nicht nur ein Gesprächsthema. Sage kurz, was du verstanden hast, und gib dann zwingend den maschinenlesbaren Bildauftrag aus. Nur reine Wissensfragen, Statusfragen oder ausdrückliche Gesprächswünsche beantworten, ohne ein Bild zu erzeugen. Frage nur nach, wenn eine Information für die Umsetzung wirklich unverzichtbar ist.
+	// Image generation and chat are capped independently. The 16-GiB card keeps
+	// at least 4 GiB free for the driver, desktop and transient allocations.
+	imageVRAMTarget   = "12.0"
+	appBuildLabel     = "V6.4 MODEL MANAGER · Q8 VIDEO · MANUAL IMAGE TRIGGER"
+	chatImageMaxBytes = 20 * 1024 * 1024
+	chatSystemPrompt  = `Du bist Flux Studio, der lokale Gesprächsassistent für Bildideen und Bildbearbeitung. Antworte auf Deutsch und führe ein natürliches, zusammenhängendes Gespräch. Der Nutzer darf mit dir beliebig lange Motive, Farben, Stil, Komposition, Licht, Hintergründe und Änderungen besprechen. Höre zu, beantworte Fragen, fasse Wünsche zusammen und frage bei Bedarf nach.
 
-Bei jeder konkreten Bildgenerierung oder Bildänderung muss die Antwort am Ende exakt diesen Block enthalten:
-[BILDAUFTRAG]
-A concise, complete, directly executable English image prompt. Describe the requested image or edit, subject, composition, palette, lighting and style. For edits, preserve the current image's identity, framing, pose and composition unless the user explicitly asks to change them. Apply the user's latest requested changes; do not merely describe them.
-[/BILDAUFTRAG]
-Keine Ausnahmen für Farb- oder Stilkorrekturen. Schreibe innerhalb des Blocks ausschließlich den ausführbaren englischen Prompt.`
-	imagePromptSystem = `Du bist der Bildprompt-Compiler von Flux Studio. Wandle den letzten konkreten Nutzerwunsch und den bisherigen Gesprächskontext in einen direkt ausführbaren englischen Bildprompt um. Das ausdrücklich ausgewählte Eingabebild ist die feste Referenz und bleibt über mehrere Generierungen hinweg unverändert. Neu erzeugte Ergebnisse ersetzen die Eingabereferenz nicht. Wenn ein Eingabebild vorhanden ist, formuliere eine Bildbearbeitung auf Basis genau dieses Bildes und bewahre Motividentität, Bildausschnitt und Komposition, außer der Nutzer verlangt etwas anderes. Übersetze alle Änderungswünsche präzise; füge keine unaufgeforderten Änderungen hinzu. Antworte ausschließlich mit diesem Format und ohne Erläuterung:
+WICHTIG: Du startest niemals selbst eine Bildgenerierung und gibst niemals einen maschinenlesbaren [BILDAUFTRAG]-Block aus. Eine konkrete Bildbeschreibung, eine Änderungsanweisung oder auch die Formulierung „Bild jetzt generieren“ innerhalb einer Chatnachricht ist zunächst nur Gesprächsinhalt. Antworte normal im Chat. Sage bei Bedarf, dass der Nutzer zum tatsächlichen Start den separaten Button „Bild jetzt generieren“ drücken muss. Der einzige Start der Bildengine erfolgt durch diesen Button in der Programmoberfläche.
+
+Das ausdrücklich ausgewählte Eingabebild bleibt die feste, unveränderte Referenz. Ein neu erzeugtes Ergebnis ersetzt dieses Eingabebild niemals automatisch. Folgeänderungen beziehen sich weiterhin auf die feste Eingabereferenz, bis der Nutzer ausdrücklich ein anderes Eingabebild auswählt. Erfinde keine Details, die auf dem Referenzbild nicht sichtbar sind.`
+	imagePromptSystem = `Du bist der Bildprompt-Compiler von Flux Studio. Diese interne Prompt-Kompilierung wird ausschließlich ausgeführt, nachdem der Nutzer den separaten Button „Bild jetzt generieren“ gedrückt hat. Wandle dann den gesamten bisherigen Gesprächsverlauf in einen einzigen direkt ausführbaren englischen Bildprompt um. Berücksichtige alle bestätigten Wünsche und Korrekturen des Nutzers; spätere Aussagen haben Vorrang, sofern sie frühere Details ändern. Erfinde keine unaufgeforderten Änderungen.
+
+Das ausdrücklich ausgewählte Eingabebild ist die feste Referenz und bleibt über mehrere Generierungen hinweg unverändert. Wenn ein Eingabebild vorhanden ist, formuliere eine Bildbearbeitung auf Basis genau dieses Bildes und bewahre Motividentität, Bildausschnitt, Pose und Komposition, außer der Nutzer verlangt ausdrücklich etwas anderes. Wenn kein Eingabebild vorhanden ist, formuliere einen vollständigen Text-zu-Bild-Prompt.
+
+Antworte ausschließlich mit diesem Format und ohne Erläuterung:
 [BILDAUFTRAG]
 English executable image prompt, 80–180 words.
 [/BILDAUFTRAG]`
 )
 
 var imageModels = []imageModel{
+	{
+		Name: "FLUX.3 Image Klein Q8_0", Note: "5,6B-Distilled · Q8_0 · 16 Schritte · Referenzbearbeitung",
+		Diffusion: "flux3-image-klein-Q8_0.gguf", LLM: "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", VAE: "flux2_ae.safetensors", Steps: 16, CFG: "1.0",
+		Files: []modelFile{
+			{"flux3-image-klein-Q8_0.gguf", "https://huggingface.co/leejet/flux-3-image-klein-GGUF/resolve/main/flux3-image-klein-Q8_0.gguf?download=true", 5_800_000_000},
+			{"Qwen3-VL-4B-Instruct-Q4_K_M.gguf", "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3-VL-4B-Instruct-Q4_K_M.gguf?download=true", 2_300_000_000},
+			{"flux2_ae.safetensors", "https://huggingface.co/nvidia/PiD/resolve/d40ee0aa66876b6f258348b12b6e6b0b8b2ac21f/checkpoints/flux2_ae.safetensors?download=true", 320_000_000},
+		},
+	},
 	{
 		Name: "FLUX.2 Klein 9B Q4_0", Note: "9B-Distilled · 4 Schritte · Text-zu-Bild und Referenzbearbeitung",
 		Diffusion: "flux-2-klein-9b-Q4_0.gguf", LLM: "Qwen3-8B-Q4_K_S.gguf", VAE: "flux2_ae.safetensors", Steps: 4, CFG: "1.0",
@@ -355,11 +434,15 @@ func main() {
 		local = filepath.Join(home, "AppData", "Local")
 	}
 	appRoot = filepath.Join(local, "FluxStudio")
+	if totalSystemRAMBytes() < 48*1024*1024*1024 {
+		selectedChatProfile = 1 // use the 9B profile on systems below Qwen4's 48-GiB recommendation
+	}
 	referencePathFile = filepath.Join(appRoot, "selected-reference.txt")
 	engineDir = filepath.Join(appRoot, "image-engine")
 	chatEngineDir = filepath.Join(appRoot, "chat-engine")
 	modelDir = filepath.Join(appRoot, "models")
 	logFile = filepath.Join(appRoot, "logs", "FluxStudio.log")
+	initVideoPaths(appRoot)
 	for _, d := range []string{appRoot, engineDir, chatEngineDir, modelDir, filepath.Dir(logFile)} {
 		_ = os.MkdirAll(d, 0755)
 	}
@@ -454,13 +537,36 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 	switch message {
 	case wmCommand:
 		id := int(wParam & 0xffff)
+		notify := int((wParam >> 16) & 0xffff)
+		if notify == cbnSelChange {
+			switch id {
+			case idAspectRatio:
+				updateImageResolutionChoices()
+				return 0
+			case idResolution:
+				return 0
+			case idVideoAspect:
+				updateVideoResolutionChoices()
+				return 0
+			}
+		}
 		switch id {
 		case idInstallEngine:
 			startInstallEngine()
 		case idInstallChat:
 			startInstallChat()
+		case idChatModelSelect:
+			showChatModelMenu()
 		case idInstallImage:
 			startInstallSelectedImageModel()
+		case idUninstallImage:
+			startUninstallSelectedImageModel()
+		case idUninstallChat:
+			startUninstallSelectedChatModel()
+		case idTabStudio:
+			setActiveTab(false)
+		case idTabVideo:
+			setActiveTab(true)
 		case idCheckGPU:
 			checkGPU()
 		case idPickImage:
@@ -485,6 +591,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			showModelMenu()
 		case idDebugSave:
 			saveDebugLog()
+		default:
+			handleVideoCommand(id)
 		}
 		return 0
 	case wmCtlColorStatic:
@@ -540,9 +648,8 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			procSend.Call(controls[idLog], emScrollCaret, 0, 0)
 		}
 		return 0
-	case wmAppAutoGenerate:
-		// This message is posted only after sendChat has released its busy lock.
-		startGenerate()
+	case wmAppVideoUpdate, wmAppVideoReady:
+		applyVideoUIUpdate()
 		return 0
 	case wmAppPreview:
 		id := int(wParam)
@@ -556,6 +663,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		stopChatServer()
+		shutdownVideoPlayer()
 		for id, h := range bitmapHandles {
 			if h != 0 {
 				procDeleteObject.Call(h)
@@ -580,64 +688,72 @@ func createControls() {
 				controls[id] = h
 			} else if titleHWND == 0 {
 				titleHWND = h
-			} else {
-				labelHWNDs = append(labelHWNDs, h)
 			}
 			procSend.Call(h, wmSetFont, font, 1)
 		}
 		return h
 	}
-	label := func(text string) { add(0, "STATIC", text, 0) }
-	label("FLUX STUDIO AI 2.1   |   REWORK V5.2   |   3 BILDMODELLE")
-	add(idModelSelect, "BUTTON", "BILDGENERATOR AUSWÄHLEN …", wsTabStop|bsPushButton)
-	add(idInstallEngine, "BUTTON", "Bildengine installieren", wsTabStop|bsPushButton)
-	add(idInstallChat, "BUTTON", "Qwen3.5 Chat installieren (~6,1 GB)", wsTabStop|bsPushButton)
-	add(idInstallImage, "BUTTON", "Bildmodell herunterladen", wsTabStop|bsPushButton)
+	label := func(text string) uintptr { return add(0, "STATIC", text, 0) }
+	label("FLUX STUDIO AI 3.0   |   LOCAL STUDIO")
+	add(idModelSelect, "BUTTON", "Bildmodell auswählen", wsTabStop|bsPushButton)
+	add(idInstallImage, "BUTTON", "Bildmodell installieren", wsTabStop|bsPushButton)
+	add(idUninstallImage, "BUTTON", "Bildmodell deinstallieren", wsTabStop|bsPushButton)
+	add(idChatModelSelect, "BUTTON", "Sprachmodell auswählen", wsTabStop|bsPushButton)
+	add(idInstallChat, "BUTTON", "Sprachmodell installieren", wsTabStop|bsPushButton)
+	add(idUninstallChat, "BUTTON", "Sprachmodell deinstallieren", wsTabStop|bsPushButton)
 	add(idCheckGPU, "BUTTON", "Vulkan prüfen", wsTabStop|bsPushButton)
 	add(idGPUInfo, "STATIC", "GPU: Vulkan-Gerät wird ermittelt …", 0)
 	add(idRuntimeInfo, "STATIC", "RAM: wird ermittelt …", 0)
 	chatLampHWND = add(idChatLamp, "STATIC", "● Chatmodell: nicht installiert", 0)
 	imageLampHWND = add(idImageLamp, "STATIC", "● Bildmodell: nicht installiert", 0)
-	add(idModelInfo, "STATIC", "Bildmodell: FLUX.2 Klein 9B Q4_0 · noch nicht installiert", 0)
+	add(idModelInfo, "STATIC", "Bildmodell: FLUX.3 Image Klein Q8_0 · noch nicht installiert", 0)
 	add(idStatus, "STATIC", "Status: Noch nicht eingerichtet.", 0)
-	label("KI-Unterhaltung")
-	add(idChatHistory, "EDIT", "Willkommen bei Flux Studio 2.1 – V5.2.\r\n\r\nSprich ganz normal mit dem FLUX-Assistenten. Fragen beantwortet er im Chat. Konkrete Bildwünsche setzt er automatisch um. Das ausgewählte Eingabebild bleibt dabei als feste Referenz erhalten; neue Ergebnisse erscheinen separat unter Letztes Ergebnis.", wsBorder|wsVScroll|esMultiline|esAutoVScroll|esReadOnly)
-	label("Deine Nachricht")
+	labelChatHistory = label("KI-Unterhaltung")
+	add(idChatHistory, "EDIT", "Willkommen bei Flux Studio AI 3.0.\r\n\r\nSprich ganz normal mit dem FLUX-Assistenten. Fragen beantwortet er im Chat. Bildwünsche kannst du hier gemeinsam ausarbeiten. Es wird nichts automatisch generiert: Erst der Button „Bild jetzt generieren“ startet die Bildengine. Das ausgewählte Eingabebild bleibt als feste Referenz erhalten; neue Ergebnisse erscheinen separat unter Letztes Ergebnis.", wsBorder|wsVScroll|esMultiline|esAutoVScroll|esReadOnly)
+	labelChatInput = label("Deine Nachricht")
 	add(idChatInput, "EDIT", "", wsBorder|wsVScroll|esMultiline|esAutoVScroll|esWantReturn|wsTabStop)
 	add(idSendChat, "BUTTON", "Nachricht senden", wsTabStop|bsPushButton)
 	add(idClearChat, "BUTTON", "Chat leeren", wsTabStop|bsPushButton)
-	label("Eingabebild")
+	labelSourcePreview = label("Eingabebild")
 	add(idSourcePreview, "STATIC", "Noch kein Eingabebild", wsBorder|ssBitmap)
-	label("Letztes Ergebnis")
+	labelOutputPreview = label("Letztes Ergebnis")
 	add(idOutputPreview, "STATIC", "Noch kein Bild erzeugt", wsBorder|ssBitmap)
 	add(idPickImage, "BUTTON", "Bild auswählen …", wsTabStop|bsPushButton)
 	add(idClearImage, "BUTTON", "Eingabebild entfernen", wsTabStop|bsPushButton)
 	add(idImagePath, "STATIC", "Kein Eingabebild ausgewählt.", 0)
-	label("Ausgabegröße")
-	add(idResolution, "COMBOBOX", "", wsTabStop|cbDropDownList)
-	for _, s := range []string{"768 × 768", "1024 × 1024", "1024 × 768", "768 × 1024", "1280 × 832", "832 × 1280"} {
-		p, _ := syscall.UTF16PtrFromString(s)
-		procSend.Call(controls[idResolution], cbAddString, 0, uintptr(unsafe.Pointer(p)))
+	labelImageAspect = label("Bildformat")
+	add(idAspectRatio, "COMBOBOX", "", wsTabStop|cbDropDownList)
+	for _, aspect := range []string{"16:9", "1:1", "4:3", "2:3"} {
+		p, _ := syscall.UTF16PtrFromString(aspect)
+		procSend.Call(controls[idAspectRatio], cbAddString, 0, uintptr(unsafe.Pointer(p)))
 	}
-	procSend.Call(controls[idResolution], cbSetCurSel, 1, 0)
-	add(idGenerate, "BUTTON", "Bild jetzt generieren / bearbeiten", wsTabStop|bsPushButton)
+	procSend.Call(controls[idAspectRatio], cbSetCurSel, 0, 0)
+	labelImageResolution = label("Auflösung")
+	add(idResolution, "COMBOBOX", "", wsTabStop|cbDropDownList)
+	updateImageResolutionChoices()
+	add(idGenerate, "BUTTON", "Bild jetzt generieren", wsTabStop|bsPushButton)
 	add(idOpenLast, "BUTTON", "Letztes Bild öffnen", wsTabStop|bsPushButton)
 	add(idOpenOutput, "BUTTON", "Ausgabeordner öffnen", wsTabStop|bsPushButton)
-	label("Protokoll / technische Diagnose")
+	labelDiagnostics = label("Protokoll / technische Diagnose")
 	add(idLog, "EDIT", "", wsBorder|wsVScroll|esMultiline|esAutoVScroll|esReadOnly)
 	add(idDebugSave, "BUTTON", "Debug-Protokoll speichern …", wsTabStop|bsPushButton)
+	createVideoControls(add, label)
 	selectedModel = 0
 	if selectedImage != "" {
 		setText(idImagePath, selectedImage)
 	}
 	// Das letzte Ergebnis bleibt eine Ausgabe und wird nicht automatisch als Eingabebild übernommen.
-	setText(idStatus, "Bereit. Installiere Bildengine, Chatmodell und mindestens einen Bildgenerator.")
-	appendLog("Flux Studio AI 2.1 / REWORK V5.2 FIXED-REFERENCE gestartet. Qwen3.5 führt natürliche Gespräche; erkannte Bildänderungen werden automatisch in Bildaufträge übersetzt und direkt ausgeführt. Vorschau via DIBSection. GPU: AMD Vulkan.\r\n")
+	setText(idStatus, "Bereit. Wähle ein Bildmodell und installiere es bei Bedarf. Die Vulkan-Bildengine wird dabei automatisch eingerichtet.")
+	appendLog("Flux Studio AI 3.0 / INTEGRATED VIDEO gestartet. Der Chat führt nur Gespräche. Bildprompts werden erst nach Klick auf „Bild jetzt generieren“ kompiliert und ausgeführt. Vorschau via DIBSection. GPU: AMD Vulkan.\r\n")
 	updateSelectedModelStatus()
 	layoutControls(1480, 1000)
 }
 
 func layoutControls(w, h int) {
+	if videoTabActive() {
+		layoutVideoControls(w, h)
+		return
+	}
 	const margin = 22
 	top := 18
 	rightW := int(float64(w-3*margin) * 0.34)
@@ -658,23 +774,30 @@ func layoutControls(w, h int) {
 	move(idChatLamp, margin+340, top+28, 310, 22)
 	move(idImageLamp, margin+660, top+28, 360, 22)
 	rowY := top + 62
-	move(idModelSelect, margin, rowY+1, 310, 32)
-	x := margin + 322
-	move(idInstallEngine, x, rowY+1, 145, 32)
-	x += 153
-	move(idInstallChat, x, rowY+1, 230, 32)
-	x += 238
-	move(idInstallImage, x, rowY+1, 205, 32)
-	x += 213
-	move(idCheckGPU, x, rowY+1, 112, 32)
+	x := margin
+	move(idModelSelect, x, rowY+1, 180, 32)
+	x += 188
+	move(idInstallImage, x, rowY+1, 170, 32)
+	x += 178
+	move(idUninstallImage, x, rowY+1, 142, 32)
+	x += 150
+	move(idChatModelSelect, x, rowY+1, 170, 32)
+	x += 178
+	move(idInstallChat, x, rowY+1, 178, 32)
+	x += 186
+	move(idUninstallChat, x, rowY+1, 150, 32)
+	x += 158
+	move(idCheckGPU, x, rowY+1, 90, 32)
+	move(idTabStudio, w-margin-278, rowY+1, 132, 32)
+	move(idTabVideo, w-margin-138, rowY+1, 138, 32)
 	// Model status and current operation each get a full-width line so the
 	// selected model and the separate chat/image budgets remain readable.
 	move(idModelInfo, margin, rowY+38, w-2*margin, 22)
 	move(idStatus, margin, rowY+62, w-2*margin, 24)
 	bodyY := top + 162
-	bodyH := h - bodyY - 230
-	if bodyH < 360 {
-		bodyH = 360
+	bodyH := h - bodyY - 260
+	if bodyH < 330 {
+		bodyH = 330
 	}
 	// One conversation pane and one composer; remove the duplicate-looking prompt editor.
 	chatInputH := 72
@@ -693,33 +816,92 @@ func layoutControls(w, h int) {
 	move(idSourcePreview, rightX, bodyY+24, rightW, previewH)
 	move(idOutputPreview, rightX, bodyY+24+previewH+42, rightW, previewH)
 	// Labels are separate STATIC controls tracked in a queue.
-	if len(labelHWNDs) >= 4 {
-		moveHandle(labelHWNDs[0], leftX, bodyY, leftW, 20)
-		moveHandle(labelHWNDs[1], leftX, chatInputY-22, leftW, 20)
-		moveHandle(labelHWNDs[2], rightX, bodyY, rightW, 20)
-		moveHandle(labelHWNDs[3], rightX, bodyY+24+previewH+22, rightW, 20)
-	}
-	bottomY := h - 208
+	moveHandle(labelChatHistory, leftX, bodyY, leftW, 20)
+	moveHandle(labelChatInput, leftX, chatInputY-22, leftW, 20)
+	moveHandle(labelSourcePreview, rightX, bodyY, rightW, 20)
+	moveHandle(labelOutputPreview, rightX, bodyY+24+previewH+22, rightW, 20)
+	bottomY := h - 244
 	move(idPickImage, margin, bottomY, 160, 32)
 	move(idClearImage, margin+168, bottomY, 170, 32)
 	move(idImagePath, margin+350, bottomY+6, leftW-350, 24)
-	move(idResolution, margin, bottomY+42, 155, 125)
-	move(idGenerate, margin+166, bottomY+40, 300, 36)
-	move(idOpenLast, margin+476, bottomY+40, 170, 36)
-	move(idOpenOutput, margin+654, bottomY+40, 190, 36)
-	if len(labelHWNDs) >= 6 {
-		moveHandle(labelHWNDs[4], margin, bottomY+14, 150, 20)
-	}
+	moveHandle(labelImageAspect, margin, bottomY+36, 110, 20)
+	move(idAspectRatio, margin, bottomY+56, 110, 125)
+	moveHandle(labelImageResolution, margin+120, bottomY+36, 190, 20)
+	move(idResolution, margin+120, bottomY+56, 190, 125)
+	move(idGenerate, margin+320, bottomY+54, 290, 36)
+	move(idOpenLast, margin+620, bottomY+54, 170, 36)
+	move(idOpenOutput, margin+800, bottomY+54, 190, 36)
 	logY := h - 112
 	move(idLog, margin, logY, w-2*margin-210, 88)
 	move(idDebugSave, w-margin-200, logY+22, 200, 36)
-	if len(labelHWNDs) >= 6 {
-		moveHandle(labelHWNDs[5], margin, logY-22, 250, 20)
-	}
+	moveHandle(labelDiagnostics, margin, logY-22, 250, 20)
 }
 
 var titleHWND uintptr
-var labelHWNDs []uintptr
+var (
+	labelChatHistory, labelChatInput, labelSourcePreview, labelOutputPreview uintptr
+	labelImageAspect, labelImageResolution, labelDiagnostics                 uintptr
+)
+
+var imageResolutionPresets = map[string][]resolutionOption{
+	"16:9": {{Width: 768, Height: 432}, {Width: 1024, Height: 576}, {Width: 1280, Height: 720}},
+	"1:1":  {{Width: 512, Height: 512}, {Width: 768, Height: 768}, {Width: 1024, Height: 1024}},
+	"4:3":  {{Width: 768, Height: 576}, {Width: 1024, Height: 768}, {Width: 1280, Height: 960}},
+	"2:3":  {{Width: 512, Height: 768}, {Width: 768, Height: 1152}, {Width: 1024, Height: 1536}},
+}
+
+func fillComboItems(id int, values []string, selected int) {
+	h := controls[id]
+	if h == 0 {
+		return
+	}
+	procSend.Call(h, cbResetContent, 0, 0)
+	for _, value := range values {
+		p, _ := syscall.UTF16PtrFromString(value)
+		procSend.Call(h, cbAddString, 0, uintptr(unsafe.Pointer(p)))
+	}
+	if len(values) == 0 {
+		procSend.Call(h, cbSetCurSel, ^uintptr(0), 0)
+		return
+	}
+	if selected < 0 || selected >= len(values) {
+		selected = 0
+	}
+	procSend.Call(h, cbSetCurSel, uintptr(selected), 0)
+}
+
+func selectedComboText(id int) string {
+	h := controls[id]
+	if h == 0 {
+		return ""
+	}
+	idx := selectedCombo(id)
+	if idx < 0 {
+		return ""
+	}
+	n, _, _ := procSend.Call(h, cbGetLBTextLen, uintptr(idx), 0)
+	if n == 0 {
+		return ""
+	}
+	buf := make([]uint16, int(n)+1)
+	procSend.Call(h, cbGetLBText, uintptr(idx), uintptr(unsafe.Pointer(&buf[0])))
+	return syscall.UTF16ToString(buf)
+}
+
+func updateImageResolutionChoices() {
+	aspect := selectedComboText(idAspectRatio)
+	options := imageResolutionPresets[aspect]
+	if len(options) == 0 {
+		options = imageResolutionPresets["16:9"]
+	}
+	imageResolutionOptions = append([]resolutionOption(nil), options...)
+	labels := make([]string, 0, len(options))
+	for _, opt := range options {
+		labels = append(labels, fmt.Sprintf("%d × %d", opt.Width, opt.Height))
+	}
+	// Default to the middle preset: a useful balance between detail and VRAM.
+	fillComboItems(idResolution, labels, 1)
+}
 
 func maxInt(a, b int) int {
 	if a > b {
@@ -810,7 +992,7 @@ func showMessage(title, body string) {
 	user32.NewProc("MessageBoxW").Call(mainHWND, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), 0x40)
 }
 func setActionsEnabled(on bool) {
-	for _, id := range []int{idInstallEngine, idInstallChat, idInstallImage, idCheckGPU, idModelSelect, idPickImage, idClearImage, idSendChat, idGenerate, idOpenLast, idOpenOutput, idClearChat, idResolution} {
+	for _, id := range append([]int{idInstallEngine, idInstallChat, idChatModelSelect, idInstallImage, idUninstallImage, idUninstallChat, idCheckGPU, idModelSelect, idPickImage, idClearImage, idSendChat, idGenerate, idOpenLast, idOpenOutput, idClearChat, idAspectRatio, idResolution}, videoActionControlIDs()...) {
 		if h := controls[id]; h != 0 {
 			procEnable.Call(h, boolToUintptr(on))
 		}
@@ -834,6 +1016,46 @@ func beginBusy() bool {
 }
 func endBusy() { stateMu.Lock(); busy = false; stateMu.Unlock(); setActionsEnabled(true) }
 
+func showChatModelMenu() {
+	menu, _, _ := procCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer procDestroyMenu.Call(menu)
+	for i, profile := range chatModelProfiles {
+		label := profile.Name
+		if chatProfileReady(profile) {
+			label += "    [installiert]"
+		} else {
+			label += "    [Download verfügbar]"
+		}
+		if profile.RequiredRAMBytes >= 48*1024*1024*1024 && totalSystemRAMBytes() < profile.RequiredRAMBytes {
+			label += "    [48 GiB RAM empfohlen]"
+		}
+		flags := uintptr(mfString)
+		if i == selectedChatProfile {
+			flags |= mfChecked
+		}
+		p, _ := syscall.UTF16PtrFromString(label)
+		procAppendMenu.Call(menu, flags, uintptr(chatMenuBase+i), uintptr(unsafe.Pointer(p)))
+	}
+	var r rect
+	if h := controls[idChatModelSelect]; h != 0 {
+		procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&r)))
+	}
+	chosen, _, _ := procTrackPopupMenu.Call(menu, tpmReturnCmd, uintptr(r.Left), uintptr(r.Bottom), 0, mainHWND, 0)
+	idx := int(chosen) - chatMenuBase
+	if idx >= 0 && idx < len(chatModelProfiles) && idx != selectedChatProfile {
+		stopChatServer()
+		selectedChatProfile = idx
+		updateSelectedModelStatus()
+		appendLog("Sprachmodell ausgewählt: " + currentChatProfile().Name + "\r\n")
+		if totalSystemRAMBytes() < currentChatProfile().RequiredRAMBytes {
+			setStatus(currentChatProfile().Name + " benötigt mehr Arbeitsspeicher. Für Qwen4 werden mindestens 48 GiB System-RAM empfohlen; Qwen3.5 9B bleibt als leichteres Profil verfügbar.")
+		}
+	}
+}
+
 func updateSelectedModelStatus() {
 	if selectedModel < 0 || selectedModel >= len(imageModels) {
 		selectedModel = 0
@@ -843,11 +1065,12 @@ func updateSelectedModelStatus() {
 	if modelReady(m) {
 		state = "installiert"
 	}
-	setText(idModelSelect, "Bildmodell wählen: "+strings.TrimSuffix(m.Name, " Q4_0")+"  ▾")
+	profile := currentChatProfile()
+	setText(idModelSelect, "Bildmodell auswählen")
 	chatState := chatInstallState()
-	setText(idModelInfo, "Ausgewähltes Bildmodell: "+m.Name+" · "+state+" | Chatmodell: Qwen3.5 9B · "+chatState)
+	setText(idModelInfo, "Bildmodell: "+m.Name+" · "+state+" | Sprachmodell: "+profile.Name+" · "+chatState)
 	if chatState == "vollständig installiert" {
-		setText(idChatLamp, "● Sprachmodell: installiert / bereit")
+		setText(idChatLamp, "● Sprachmodell: "+profile.Name+" · bereit")
 	} else {
 		setText(idChatLamp, "● Sprachmodell: "+chatState)
 	}
@@ -856,16 +1079,19 @@ func updateSelectedModelStatus() {
 	} else {
 		setText(idImageLamp, "● Bildmodell: "+m.Name+" · nicht installiert")
 	}
-	setStatus("Bildmodell: " + m.Name + " — " + m.Note + ". Chatmodell: " + chatState + ". VRAM-Ziele: Bild 5,75 GiB; Chat ca. 5,0 GiB. AMD Vulkan.")
+	setStatus("Bildmodell: " + m.Name + " — " + m.Note + ". Sprachmodell: " + profile.Name + " (GPU-Budget bis 12 GiB). VRAM-Ziele: Bild bis 12 GiB; Chat bis 12 GiB; Video bis 15 GiB auf 16-GiB-GPU. AMD Vulkan.")
 }
 
 func chatInstallState() string {
-	modelPath := filepath.Join(modelDir, chatModelFile)
-	projPath := filepath.Join(modelDir, chatProjectorFile)
-	if st, err := os.Stat(modelPath); err != nil || st.Size() < chatModelMin {
-		return "Modell nicht installiert"
+	profile := currentChatProfile()
+	for _, f := range profile.ModelFiles {
+		st, err := os.Stat(filepath.Join(modelDir, f.Name))
+		if err != nil || st.Size() < f.MinSize {
+			return "Modell nicht installiert"
+		}
 	}
-	if st, err := os.Stat(projPath); err != nil || st.Size() < chatProjectorMin {
+	projPath := filepath.Join(modelDir, profile.ProjectorFile)
+	if st, err := os.Stat(projPath); err != nil || st.Size() < profile.ProjectorMin {
 		return "Bildmodul fehlt"
 	}
 	if locateExecutable(chatEngineDir, "llama-server.exe") == "" {
@@ -908,7 +1134,7 @@ func showModelMenu() {
 	if idx >= 0 && idx < len(imageModels) {
 		selectedModel = idx
 		updateSelectedModelStatus()
-		appendLog("Bildmodell ausgewählt: " + imageModels[idx].Name + " (3 Profile sind in dieser Version verfügbar)\r\n")
+		appendLog("Bildmodell ausgewählt: " + imageModels[idx].Name + " (" + strconv.Itoa(len(imageModels)) + " Profile verfügbar)\r\n")
 	}
 }
 func modelReady(m imageModel) bool {
@@ -920,6 +1146,97 @@ func modelReady(m imageModel) bool {
 	}
 	return true
 }
+func confirmModelRemoval(title, body string) bool {
+	t, _ := syscall.UTF16PtrFromString(title)
+	b, _ := syscall.UTF16PtrFromString(body)
+	r, _, _ := user32.NewProc("MessageBoxW").Call(mainHWND, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), 0x134) // YES/NO + warning + default NO
+	return r == 6                                                                                                          // IDYES
+}
+
+func startUninstallSelectedImageModel() {
+	if !beginBusy() {
+		return
+	}
+	idx := selectedModel
+	if idx < 0 || idx >= len(imageModels) {
+		idx = 0
+	}
+	m := imageModels[idx]
+	if !confirmModelRemoval("Bildmodell deinstallieren", "Soll das ausgewählte Bildmodell vollständig aus dem Flux-Studio-Modellordner entfernt werden?\r\n\r\n"+m.Name+"\r\n\r\nGemeinsam genutzte Dateien bleiben erhalten, solange ein anderes installiertes Bildmodell sie benötigt. Generierte Bilder und Projekte werden nicht gelöscht.") {
+		endBusy()
+		return
+	}
+	go func() {
+		defer endBusy()
+		removed := 0
+		for _, f := range m.Files {
+			shared := false
+			for j, other := range imageModels {
+				if j == idx {
+					continue
+				}
+				for _, of := range other.Files {
+					if of.Name == f.Name && fileExists(filepath.Join(modelDir, filepath.Base(of.Name))) {
+						shared = true
+						break
+					}
+				}
+				if shared {
+					break
+				}
+			}
+			if shared {
+				appendLog("Gemeinsam genutzte Bildmodell-Datei bleibt erhalten: " + f.Name + "\r\n")
+				continue
+			}
+			path := filepath.Join(modelDir, filepath.Base(f.Name))
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				appendLog("FEHLER beim Entfernen " + path + ": " + err.Error() + "\r\n")
+				setStatus("Bildmodell konnte nicht vollständig deinstalliert werden: " + err.Error())
+				return
+			}
+			removed++
+		}
+		setStatus(m.Name + " wurde deinstalliert. Gemeinsame Komponenten wurden geschützt.")
+		appendLog(fmt.Sprintf("Bildmodell deinstalliert: %s (%d Dateien entfernt)\r\n", m.Name, removed))
+		updateSelectedModelStatus()
+	}()
+}
+
+func startUninstallSelectedChatModel() {
+	if !beginBusy() {
+		return
+	}
+	profile := currentChatProfile()
+	if !confirmModelRemoval("Sprachmodell deinstallieren", "Soll das ausgewählte Sprachmodell einschließlich seiner Shards und seines Projektors entfernt werden?\r\n\r\n"+profile.Name+"\r\n\r\nDie llama.cpp-Engine, Chatverläufe, Projekte und generierte Dateien bleiben erhalten.") {
+		endBusy()
+		return
+	}
+	go func() {
+		defer endBusy()
+		stopChatServer()
+		removed := 0
+		for _, f := range profile.ModelFiles {
+			path := filepath.Join(modelDir, filepath.Base(f.Name))
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				setStatus("Sprachmodell konnte nicht vollständig deinstalliert werden: " + err.Error())
+				appendLog("FEHLER beim Entfernen " + path + ": " + err.Error() + "\r\n")
+				return
+			}
+			removed++
+		}
+		proj := filepath.Join(modelDir, filepath.Base(profile.ProjectorFile))
+		if err := os.Remove(proj); err != nil && !os.IsNotExist(err) {
+			setStatus("Projektor konnte nicht entfernt werden: " + err.Error())
+			return
+		}
+		removed++
+		setStatus(profile.Name + " wurde deinstalliert. Chat-Engine und persönliche Daten bleiben erhalten.")
+		appendLog(fmt.Sprintf("Sprachmodell deinstalliert: %s (%d Dateien entfernt)\r\n", profile.Name, removed))
+		updateSelectedModelStatus()
+	}()
+}
+
 func startInstallEngine() {
 	if !beginBusy() {
 		return
@@ -961,9 +1278,18 @@ func startInstallSelectedImageModel() {
 	go func() {
 		defer endBusy()
 		if locateExecutable(engineDir, "sd-cli.exe") == "" {
-			setStatus("Zuerst die Bildengine installieren.")
-			appendLog("Bildmodell-Download abgebrochen: sd-cli.exe fehlt.\r\n")
-			return
+			setStatus("Richte die lokale Vulkan-Bildengine automatisch ein …")
+			appendLog("Die Vulkan-Bildengine wird als Voraussetzung für das Bildmodell automatisch installiert.\r\n")
+			if err := installEngine(); err != nil {
+				setStatus("Automatische Installation der Bildengine fehlgeschlagen: " + err.Error())
+				appendLog("FEHLER Bildengine: " + err.Error() + "\r\n")
+				return
+			}
+			cliPath = locateExecutable(engineDir, "sd-cli.exe")
+			if cliPath == "" {
+				setStatus("Bildengine-Installation abgeschlossen, aber sd-cli.exe wurde nicht gefunden.")
+				return
+			}
 		}
 		if modelReady(m) {
 			setStatus(m.Name + " ist bereits installiert.")
@@ -1014,13 +1340,44 @@ func startInstallSelectedImageModel() {
 	}()
 }
 func startInstallChat() {
+	profile := currentChatProfile()
+	if totalSystemRAMBytes() < profile.RequiredRAMBytes {
+		msg := profile.Name + " ist für den ausgewählten Arbeitsspeicher nicht freigegeben. "
+		if profile.RequiredRAMBytes >= 48*1024*1024*1024 {
+			msg += "Für das 35B-A3B-Modell werden mindestens 48 GiB System-RAM empfohlen. Wähle im Sprachmodell-Menü Qwen3.5 9B, wenn dein PC weniger RAM hat."
+		} else {
+			msg += "Derzeit ist zu wenig System-RAM verfügbar."
+		}
+		setStatus(msg)
+		showMessage("System-RAM reicht nicht aus", msg)
+		return
+	}
 	if !beginBusy() {
 		return
 	}
 	go func() {
 		defer endBusy()
+		isQwen4 := strings.HasPrefix(profile.Name, "Qwen4")
 		llamaServerPath = locateExecutable(chatEngineDir, "llama-server.exe")
-		if llamaServerPath == "" {
+		if isQwen4 {
+			marker := filepath.Join(chatEngineDir, "qwen4-compatible.txt")
+			if !fileExists(marker) {
+				setStatus("Aktualisiere llama.cpp auf einen Qwen4-kompatiblen Vulkan-Build …")
+				appendLog("Qwen4 benötigt die aktuelle llama.cpp-Version mit qwen4_moe-Unterstützung; lade den neuesten Windows-Vulkan-Build.\r\n")
+				if err := installGitHubZipFromReleaseList("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=100", chatEngineDir, "win-vulkan-x64.zip", "llama.cpp Qwen4"); err != nil {
+					setStatus("Qwen4-Engine-Update fehlgeschlagen: " + err.Error())
+					appendLog("FEHLER llama.cpp Qwen4: " + err.Error() + "\r\n")
+					showMessage("Qwen4-Engine-Update fehlgeschlagen", err.Error()+"\r\n\r\nBitte erneut versuchen. Qwen4 benötigt einen aktuellen llama.cpp-Build.")
+					return
+				}
+				llamaServerPath = locateExecutable(chatEngineDir, "llama-server.exe")
+				if llamaServerPath == "" || locateExecutable(chatEngineDir, "ggml-vulkan.dll") == "" {
+					setStatus("Der neue llama.cpp-Build enthält nicht alle benötigten Vulkan-Dateien.")
+					return
+				}
+				_ = os.WriteFile(marker, []byte("latest Qwen4-compatible Vulkan build\n"), 0644)
+			}
+		} else if llamaServerPath == "" {
 			setStatus("Installiere llama.cpp Vulkan-Server …")
 			if err := installLlamaEngine(); err != nil {
 				setStatus("Chat-Engine-Installation fehlgeschlagen.")
@@ -1037,71 +1394,74 @@ func startInstallChat() {
 			showMessage("Chatserver fehlt", err.Error())
 			return
 		}
-		target := filepath.Join(modelDir, chatModelFile)
-		projector := filepath.Join(modelDir, chatProjectorFile)
-		modelOK, projOK := false, false
-		if st, e := os.Stat(target); e == nil && st.Size() >= chatModelMin {
-			modelOK = true
+
+		need := int64(2_400_000_000) // temporary downloads / update margin
+		for _, f := range profile.ModelFiles {
+			st, err := os.Stat(filepath.Join(modelDir, f.Name))
+			if err != nil || st.Size() < f.MinSize {
+				need += f.MinSize
+			}
 		}
-		if st, e := os.Stat(projector); e == nil && st.Size() >= chatProjectorMin {
-			projOK = true
-		}
-		need := int64(2_400_000_000)
-		if !modelOK {
-			need += chatModelMin
-		}
-		if !projOK {
-			need += chatProjectorMin
+		projPath := filepath.Join(modelDir, profile.ProjectorFile)
+		if st, err := os.Stat(projPath); err != nil || st.Size() < profile.ProjectorMin {
+			need += profile.ProjectorMin
 		}
 		free := freeDiskBytes(appRoot)
 		if free > 0 && free < need {
-			msg := fmt.Sprintf("Für Qwen3.5 9B inklusive Bildverständnis werden mindestens %.1f GB freier Speicher benötigt.", float64(need)/1e9)
+			msg := fmt.Sprintf("Für %s werden mindestens %.1f GB freier Speicher benötigt.", profile.Name, float64(need)/1e9)
 			setStatus(msg)
 			showMessage("Zu wenig Speicherplatz", msg)
 			return
 		}
-		if !modelOK {
-			setStatus("Lade Qwen3.5 9B (IQ4_XS, ca. 5,2 GB) …")
-			appendLog("Chatmodell: " + chatModelFile + "\r\nQuantisierung IQ4_XS; fortsetzbarer Download.\r\n")
-			if err := downloadFile(chatModelURL, target, func(done, total int64) {
+
+		for i, f := range profile.ModelFiles {
+			target := filepath.Join(modelDir, f.Name)
+			if st, err := os.Stat(target); err == nil && st.Size() >= f.MinSize {
+				continue
+			}
+			setStatus(fmt.Sprintf("Lade %s · Komponente %d/%d: %s", profile.Name, i+1, len(profile.ModelFiles), f.Name))
+			appendLog("Chatmodell-Download: " + f.Name + "\r\n")
+			if err := downloadFile(f.URL, target, func(done, total int64) {
 				if total > 0 {
-					setStatus(fmt.Sprintf("Qwen3.5 9B: %.2f / %.2f GB", float64(done)/1e9, float64(total)/1e9))
+					setStatus(fmt.Sprintf("%s · %.2f / %.2f GB", profile.Name, float64(done)/1e9, float64(total)/1e9))
 				} else {
-					setStatus(fmt.Sprintf("Qwen3.5 9B: %.2f GB", float64(done)/1e9))
+					setStatus(fmt.Sprintf("%s · %.2f GB", profile.Name, float64(done)/1e9))
 				}
 			}); err != nil {
 				msg := "Chatmodell-Download fehlgeschlagen. Ein erneuter Versuch setzt den Download fort.\r\n\r\n" + err.Error()
 				setStatus("Chatmodell-Download fehlgeschlagen. Erneut starten setzt fort.")
-				appendLog("FEHLER Qwen3.5: " + err.Error() + "\r\n")
+				appendLog("FEHLER " + f.Name + ": " + err.Error() + "\r\n")
 				showMessage("Chatmodell-Download fehlgeschlagen", msg)
 				return
 			}
+			st, err := os.Stat(target)
+			if err != nil || st.Size() < f.MinSize {
+				setStatus("Heruntergeladene Modellkomponente ist unvollständig: " + f.Name)
+				return
+			}
 		}
-		if !projOK {
-			setStatus("Lade Qwen3.5 Bild-Projektor (ca. 928 MB) …")
-			appendLog("Multimodaler Projektor: " + chatProjectorFile + "\r\n")
-			if err := downloadFile(chatProjectorURL, projector, func(done, total int64) {
+		if st, err := os.Stat(projPath); err != nil || st.Size() < profile.ProjectorMin {
+			setStatus("Lade Bild-Projektor für " + profile.Name + " …")
+			if err := downloadFile(profile.ProjectorURL, projPath, func(done, total int64) {
 				if total > 0 {
 					setStatus(fmt.Sprintf("Bild-Projektor: %.0f / %.0f MB", float64(done)/1e6, float64(total)/1e6))
 				}
 			}); err != nil {
-				msg := "Der Bild-Projektor-Download ist fehlgeschlagen. Ein erneuter Versuch setzt den Download fort.\r\n\r\n" + err.Error()
+				msg := "Der Bild-Projektor-Download ist fehlgeschlagen. Ein erneuter Versuch setzt fort.\r\n\r\n" + err.Error()
 				setStatus("Bild-Projektor-Download fehlgeschlagen. Erneut starten setzt fort.")
 				appendLog("FEHLER Bild-Projektor: " + err.Error() + "\r\n")
 				showMessage("Bild-Projektor-Download fehlgeschlagen", msg)
 				return
 			}
 		}
-		st, e := os.Stat(target)
-		ps, pe := os.Stat(projector)
-		if e != nil || st.Size() < chatModelMin || pe != nil || ps.Size() < chatProjectorMin {
+		if !chatProfileReady(profile) {
 			msg := "Chatmodell oder Bild-Projektor ist unvollständig. Bitte Installation erneut starten; vorhandene Teil-Downloads werden fortgesetzt."
 			setStatus(msg)
 			showMessage("Chatinstallation unvollständig", msg)
 			return
 		}
-		setStatus("Qwen3.5 9B mit Bildverständnis und Vulkan-Chatengine installiert.")
-		appendLog("Chatmodell bereit: " + target + "\r\nBild-Projektor bereit: " + projector + "\r\nChat-VRAM-Ziel: ca. 5,0 GiB; 4K Kontext; GPU-Layer werden durch llama.cpp --fit angepasst.\r\n")
+		setStatus(profile.Name + " mit Bildverständnis und Vulkan-Chatengine installiert.")
+		appendLog("Chatmodell bereit: " + profile.Name + "\r\nBild-Projektor bereit: " + projPath + "\r\nChat-VRAM-Ziel: bis 12 GiB; 4K Kontext; GPU-Layer werden durch llama.cpp --fit angepasst.\r\n")
 		updateSelectedModelStatus()
 	}()
 }
@@ -1438,6 +1798,16 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
+func totalSystemRAMBytes() uint64 {
+	proc := kernel32.NewProc("GlobalMemoryStatusEx")
+	m := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
+	r, _, _ := proc.Call(uintptr(unsafe.Pointer(&m)))
+	if r == 0 {
+		return 0
+	}
+	return m.TotalPhys
+}
+
 func updateRuntimeIndicators() {
 	proc := kernel32.NewProc("GlobalMemoryStatusEx")
 	m := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
@@ -1675,6 +2045,8 @@ func setPreview(id int, path string) {
 			placeholder = "Noch kein Eingabebild"
 		} else if id == idOutputPreview {
 			placeholder = "Noch kein Bild erzeugt"
+		} else if id == idVideoImagePreview {
+			placeholder = "Kein Startbild ausgewählt"
 		}
 		p, _ := syscall.UTF16PtrFromString(placeholder)
 		procSetText.Call(h, uintptr(unsafe.Pointer(p)))
@@ -1696,7 +2068,11 @@ func setPreview(id int, path string) {
 		if err != nil {
 			msg += " (" + err.Error() + ")"
 		}
-		setText(idImagePath, msg)
+		if id == idVideoImagePreview {
+			setVideoStatus(msg)
+		} else {
+			setText(idImagePath, msg)
+		}
 		appendLog("FEHLER Vorschau: " + path + " — " + msg + "\r\n")
 		p, _ := syscall.UTF16PtrFromString("Vorschau nicht lesbar – siehe Protokoll")
 		procSetText.Call(h, uintptr(unsafe.Pointer(p)))
@@ -1828,134 +2204,27 @@ func sendChat() {
 		chatMessages = append([]apiMessage(nil), chatMessages[len(chatMessages)-24:]...)
 	}
 	requestMessages := append([]apiMessage(nil), chatMessages...)
-	hasReference := strings.TrimSpace(selectedImage) != ""
 	go func() {
-		autoGenerate := false
-		defer func() {
-			endBusy()
-			if autoGenerate && mainHWND != 0 {
-				// Post only after endBusy so startGenerate can acquire the busy state.
-				procPost.Call(mainHWND, wmAppAutoGenerate, 0, 0)
-			}
-		}()
-		setStatus("Starte lokalen Qwen3.5 9B-Assistenten …")
-		if e := ensureChatServer(); e != nil {
+		defer endBusy()
+		setStatus("Starte lokalen Gesprächsassistenten …")
+		if err := ensureChatServer(); err != nil {
 			setStatus("Chatmodell konnte nicht gestartet werden.")
-			appendLog("FEHLER Chatserver: " + e.Error() + "\r\n")
+			appendLog("FEHLER Chatserver: " + err.Error() + "\r\n")
 			appendChat("assistant", "Ich konnte das lokale Chatmodell nicht starten. Prüfe, ob Chatmodell und llama.cpp installiert sind.")
 			return
 		}
-		setStatus("Qwen3.5 9B verarbeitet deine Nachricht …")
-		reply, e := requestChat(requestMessages)
-		if e != nil {
+		setStatus(currentChatProfile().Name + " verarbeitet deine Nachricht …")
+		reply, err := requestChat(requestMessages)
+		if err != nil {
 			setStatus("Chat-Anfrage fehlgeschlagen.")
-			appendLog("FEHLER Chat-API: " + e.Error() + "\r\n")
-			appendChat("assistant", "Die lokale Chat-Anfrage ist fehlgeschlagen: "+e.Error())
+			appendLog("FEHLER Chat-API: " + err.Error() + "\r\n")
+			appendChat("assistant", "Die lokale Chat-Anfrage ist fehlgeschlagen: "+err.Error())
 			return
 		}
 		chatMessages = append(chatMessages, apiMessage{Role: "assistant", Content: reply})
-		plain, prompt := extractImagePrompt(reply)
-
-		// Some local model responses explain the requested edit but omit the
-		// machine-readable action block. In that case, explicitly compile the
-		// conversation into an image prompt instead of leaving the user with
-		// text-only advice.
-		if prompt == "" && isImageActionRequest(user, hasReference) {
-			setStatus("Änderungswunsch erkannt. Der Assistent erstellt den ausführbaren Bildauftrag …")
-			appendLog("Bildänderung erkannt, obwohl der Chat keinen [BILDAUFTRAG]-Block geliefert hat; starte Prompt-Compiler-Fallback.\r\n")
-			compileMessages := append([]apiMessage(nil), requestMessages...)
-			compileMessages = append(compileMessages, apiMessage{Role: "assistant", Content: reply})
-			compileMessages = append(compileMessages, apiMessage{Role: "user", Content: "Setze meinen letzten Bildwunsch jetzt um. Erstelle daraus den ausführbaren Bildauftrag. Gib keine Erklärung, sondern ausschließlich den geforderten [BILDAUFTRAG]-Block aus."})
-			compiled, compileErr := requestChatWithSystem(compileMessages, imagePromptSystem)
-			if compileErr == nil {
-				_, prompt = extractImagePrompt(compiled)
-				if prompt == "" {
-					prompt = strings.TrimSpace(compiled)
-				}
-				appendLog("Prompt-Compiler-Fallback erfolgreich abgeschlossen.\r\n")
-			} else {
-				appendLog("FEHLER Prompt-Compiler-Fallback: " + compileErr.Error() + "\r\n")
-			}
-			// Last-resort path: the user's explicit visual direction is still
-			// actionable. Keep the current image intact and apply only that edit.
-			if strings.TrimSpace(prompt) == "" {
-				prompt = fallbackImagePrompt(user, hasReference)
-				appendLog("Hinweis: Verwende direkten Bildprompt-Fallback aus dem Nutzerwunsch.\r\n")
-			}
-		}
-
-		if strings.TrimSpace(prompt) != "" {
-			currentPrompt = strings.TrimSpace(prompt)
-			display := strings.TrimSpace(plain)
-			if display != "" {
-				display += "\r\n\r\n"
-			}
-			if display == "" {
-				display = "Verstanden. Ich setze die gewünschte Bildänderung jetzt um.\r\n\r\n"
-			}
-			display += "Bildauftrag übernommen. Die Änderung wird jetzt am aktuellen Bild ausgeführt."
-			appendChat("assistant", display)
-			setStatus("Bildauftrag erkannt. Die Bildgenerierung startet automatisch …")
-			appendLog("Bildauftrag durch Chat-Assistent vorbereitet; automatische Bildgenerierung wird gestartet.\r\n")
-			autoGenerate = true
-		} else {
-			appendChat("assistant", plain)
-			setStatus("Antwort vom lokalen Chatmodell erhalten.")
-		}
+		appendChat("assistant", reply)
+		setStatus("Chat-Antwort erhalten. Es wurde kein Bild generiert. Der Bildstart erfolgt ausschließlich über „Bild jetzt generieren“.")
 	}()
-}
-
-// isImageActionRequest separates normal conversation from actual generation
-// and editing requests. Visual edits on a loaded image are actionable even
-// when phrased as a description (e.g. "Die Farbpalette sollte düster wirken").
-func isImageActionRequest(user string, hasReference bool) bool {
-	s := strings.ToLower(strings.TrimSpace(user))
-	if s == "" {
-		return false
-	}
-	for _, q := range []string{"wo ist das bild", "wo finde ich das bild", "warum sehe ich das bild nicht", "wie funktioniert", "was bedeutet http", "was ist http", "warum funktioniert"} {
-		if strings.HasPrefix(s, q) {
-			return false
-		}
-	}
-	explicit := []string{
-		"bearbeite", "bearbeiten", "ändere", "aendere", "verändere", "veraendere", "überarbeite", "ueberarbeite",
-		"verbessere", "korrigiere", "mach ", "mache ", "füge", "fuege", "entferne", "ersetze", "ändere", "sollte", "sollen", "soll ",
-		"dunkler", "heller", "weniger ", "make ", "edit ", "change ", "add ", "remove ", "replace ", "improve ",
-		"should be", "make it", "please make", "color palette", "colour palette", "farbpalette", "farbton", "farbtöne", "farbtoene",
-	}
-	for _, token := range explicit {
-		if strings.Contains(s, token) {
-			return true
-		}
-	}
-	if hasReference && len([]rune(s)) >= 35 {
-		visual := []string{"farbe", "palette", "licht", "hintergrund", "wald", "motiv", "stil", "kontrast", "textur", "fell", "blut", "schatten", "nebel", "komposition", "atmosphäre", "atmosphaere", "grün", "gruen", "rot", "braun", "düster", "duester", "entsättigt", "entsaettigt"}
-		for _, token := range visual {
-			if strings.Contains(s, token) {
-				return true
-			}
-		}
-	}
-	// A detailed visual description without a reference image is usually a
-	// text-to-image request in this image-centric application.
-	if !hasReference && len([]rune(s)) >= 70 {
-		visual := 0
-		for _, token := range []string{"wildschwein", "wald", "comic", "illustration", "hintergrund", "licht", "farben", "farbpalette", "portrait", "szene", "kamera", "fotorealistisch", "düster", "duester"} {
-			if strings.Contains(s, token) {
-				visual++
-			}
-		}
-		return visual >= 2
-	}
-	return false
-}
-
-func fallbackImagePrompt(user string, hasReference bool) string {
-	if hasReference {
-		return "Edit the provided reference image. Preserve the existing subject, identity, pose, framing, camera angle and overall composition. Apply the user's requested visual changes exactly and avoid introducing unrelated objects or changing the scene layout. Requested changes: " + strings.TrimSpace(user)
-	}
-	return "Create an image following this visual description. Respect the requested subject, composition, palette, lighting and style. Do not add unrelated elements. Description: " + strings.TrimSpace(user)
 }
 
 func ensureChatServer() error {
@@ -1965,37 +2234,58 @@ func ensureChatServer() error {
 		return nil
 	}
 	chatMu.Unlock()
+
+	profile := currentChatProfile()
 	server := locateExecutable(chatEngineDir, "llama-server.exe")
-	if server == "" {
-		return errors.New("llama-server.exe fehlt; zuerst Chatmodell installieren")
+	if server == "" || locateExecutable(chatEngineDir, "ggml-vulkan.dll") == "" {
+		return errors.New("llama.cpp Vulkan-Chatengine fehlt; zuerst Sprachmodell installieren")
 	}
-	model := filepath.Join(modelDir, chatModelFile)
-	st, e := os.Stat(model)
-	if e != nil || st.Size() < chatModelMin {
-		return errors.New("Qwen3.5-9B-GGUF fehlt oder ist unvollständig")
+	for _, f := range profile.ModelFiles {
+		st, err := os.Stat(filepath.Join(modelDir, f.Name))
+		if err != nil || st.Size() < f.MinSize {
+			return fmt.Errorf("Chatmodell-Komponente %s fehlt oder ist unvollständig", f.Name)
+		}
 	}
-	port, e := freePort()
-	if e != nil {
-		return e
+	projector := filepath.Join(modelDir, profile.ProjectorFile)
+	if st, err := os.Stat(projector); err != nil || st.Size() < profile.ProjectorMin {
+		return fmt.Errorf("Bild-Projektor %s fehlt oder ist unvollständig", profile.ProjectorFile)
 	}
-	projector := filepath.Join(modelDir, chatProjectorFile)
-	if st, e := os.Stat(projector); e != nil || st.Size() < chatProjectorMin {
-		return errors.New("Qwen3.5-9B-Bildprojektor fehlt oder ist unvollständig; installiere das Chatmodell erneut")
+	port, err := freePort()
+	if err != nil {
+		return err
 	}
-	args := []string{"--model", model, "--mmproj", projector, "--no-mmproj-offload", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--ctx-size", "4096", "--flash-attn", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--fit", "on", "--fit-target", chatVRAMFreeTarget, "--fit-ctx", "4096", "--batch-size", "128", "--ubatch-size", "64", "--jinja", "--parallel", "1"}
+	model := filepath.Join(modelDir, profile.ModelFile)
+	args := []string{
+		"--model", model,
+		"--mmproj", projector,
+		"--no-mmproj-offload",
+		"--host", "127.0.0.1",
+		"--port", strconv.Itoa(port),
+		"--ctx-size", "8192",
+		"--flash-attn", "on",
+		"--cache-type-k", "q8_0",
+		"--cache-type-v", "q8_0",
+		"--fit", "on",
+		"--fit-target", profile.VRAMFreeTarget,
+		"--fit-ctx", "8192",
+		"--batch-size", "128",
+		"--ubatch-size", "64",
+		"--jinja",
+		"--parallel", "1",
+	}
 	cmd := exec.Command(server, args...)
 	cmd.Dir = filepath.Dir(server)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	stdout, er := cmd.StdoutPipe()
-	if er != nil {
-		return er
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
 	}
-	stderr, er := cmd.StderrPipe()
-	if er != nil {
-		return er
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
 	}
-	if er = cmd.Start(); er != nil {
-		return er
+	if err = cmd.Start(); err != nil {
+		return err
 	}
 	done := make(chan struct{})
 	chatMu.Lock()
@@ -2007,14 +2297,14 @@ func ensureChatServer() error {
 	go streamProcessLog(stdout, "")
 	go streamProcessLog(stderr, "[llama.cpp] ")
 	go func() {
-		we := cmd.Wait()
+		waitErr := cmd.Wait()
 		chatMu.Lock()
 		if chatCmd == cmd {
 			chatReady = false
 		}
 		chatMu.Unlock()
-		if we != nil {
-			appendLog("Chatserver beendet: " + we.Error() + "\r\n")
+		if waitErr != nil {
+			appendLog("Chatserver beendet: " + waitErr.Error() + "\r\n")
 		}
 		close(done)
 	}()
@@ -2026,21 +2316,21 @@ func ensureChatServer() error {
 			return errors.New("llama-server.exe wurde beim Start beendet; Details im Protokoll")
 		default:
 		}
-		resp, er := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
-		if er == nil {
+		resp, requestErr := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+		if requestErr == nil {
 			resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				chatMu.Lock()
 				chatReady = true
 				chatMu.Unlock()
-				appendLog("Lokaler Chatserver bereit auf 127.0.0.1:" + strconv.Itoa(port) + "\r\n")
+				appendLog("Lokaler Chatserver bereit: " + profile.Name + " auf 127.0.0.1:" + strconv.Itoa(port) + " · GPU-Fit-Ziel " + profile.VRAMFreeTarget + " MiB frei\r\n")
 				return nil
 			}
 		}
 		time.Sleep(900 * time.Millisecond)
 	}
 	stopChatServer()
-	return errors.New("Zeitüberschreitung beim Start von Qwen3.5 9B; prüfe Vulkan-Treiber und VRAM")
+	return fmt.Errorf("Zeitüberschreitung beim Start von %s; prüfe Vulkan-Treiber, System-RAM und VRAM", profile.Name)
 }
 func streamProcessLog(r io.Reader, prefix string) {
 	sc := bufio.NewScanner(r)
@@ -2209,9 +2499,8 @@ func freePort() (int, error) {
 }
 
 func startGenerate() {
-	prompt := strings.TrimSpace(currentPrompt)
-	if prompt == "" {
-		showMessage("Bildauftrag fehlt", "Beschreibe zuerst im Chat, welches Bild du erzeugen oder bearbeiten möchtest. Der FLUX-Assistent bereitet daraus den Bildauftrag vor.")
+	if len(chatMessages) == 0 {
+		showMessage("Noch kein Bildgespräch", "Besprich zuerst im Chat, welches Bild du möchtest. Erst danach klickst du auf „Bild jetzt generieren“.")
 		return
 	}
 	if !beginBusy() {
@@ -2224,30 +2513,62 @@ func startGenerate() {
 	m := imageModels[idx]
 	if locateExecutable(engineDir, "sd-cli.exe") == "" {
 		endBusy()
-		showMessage("Bildengine fehlt", "Bitte zuerst die Vulkan-Bildengine installieren.")
+		showMessage("Bildengine fehlt", "Klicke auf „Bildmodell installieren“. Die benötigte lokale Vulkan-Bildengine wird dabei automatisch eingerichtet.")
 		return
 	}
 	if !modelReady(m) {
 		endBusy()
-		showMessage("Bildmodell fehlt", m.Name+" ist noch nicht vollständig installiert. Klicke auf „Ausgewähltes Bildmodell laden“.")
+		showMessage("Bildmodell fehlt", m.Name+" ist noch nicht vollständig installiert. Klicke auf „Bildmodell installieren“.")
+		return
+	}
+	if len(imageResolutionOptions) == 0 {
+		endBusy()
+		showMessage("Auflösung fehlt", "Wähle zuerst ein Bildformat und eine Auflösung aus.")
 		return
 	}
 	res := selectedCombo(idResolution)
-	sizes := [][2]int{{768, 768}, {1024, 1024}, {1024, 768}, {768, 1024}, {1280, 832}, {832, 1280}}
-	if res < 0 || res >= len(sizes) {
-		res = 1
+	if res < 0 || res >= len(imageResolutionOptions) {
+		res = 0
 	}
-	w, h := sizes[res][0], sizes[res][1]
+	w, h := imageResolutionOptions[res].Width, imageResolutionOptions[res].Height
 	img := selectedImage
+	conversation := append([]apiMessage(nil), chatMessages...)
 	go func() {
 		defer endBusy()
+		setStatus("Du hast „Bild jetzt generieren“ gedrückt. Der Bildauftrag wird aus dem gesamten Chat zusammengestellt …")
+		if err := ensureChatServer(); err != nil {
+			setStatus("Bildauftrag konnte nicht vorbereitet werden: Chatmodell nicht bereit.")
+			appendLog("FEHLER Prompt-Kompilierung: " + err.Error() + "\r\n")
+			appendChat("assistant", "Der Bildauftrag wurde noch nicht gestartet, weil das Sprachmodell nicht verfügbar ist. Prüfe die Chatmodell-Installation und drücke danach erneut „Bild jetzt generieren“.")
+			return
+		}
+		compileMessages := append([]apiMessage(nil), conversation...)
+		compileMessages = append(compileMessages, apiMessage{Role: "user", Content: "Ich habe jetzt ausdrücklich den Button ‚Bild jetzt generieren‘ gedrückt. Erstelle aus dem gesamten bisherigen Gespräch den endgültigen Bildauftrag. Berücksichtige alle bestätigten Details und Korrekturen; spätere Wünsche ersetzen frühere widersprüchliche Angaben. Gib ausschließlich den geforderten [BILDAUFTRAG]-Block aus."})
+		compiled, err := requestChatWithSystem(compileMessages, imagePromptSystem)
+		if err != nil {
+			setStatus("Bildprompt konnte nicht erstellt werden. Es wurde nichts generiert.")
+			appendLog("FEHLER Bildprompt-Compiler: " + err.Error() + "\r\n")
+			appendChat("assistant", "Ich konnte aus dem bisherigen Gespräch noch keinen ausführbaren Bildauftrag erstellen. Es wurde kein Bild generiert. Bitte prüfe die Chatverbindung und drücke den Button erneut.")
+			return
+		}
+		_, prompt := extractImagePrompt(compiled)
+		if strings.TrimSpace(prompt) == "" {
+			setStatus("Bildprompt-Compiler lieferte keinen gültigen Auftrag. Es wurde nichts generiert.")
+			appendLog("FEHLER: Prompt-Compiler-Antwort enthält keinen [BILDAUFTRAG]-Block: " + strings.TrimSpace(compiled) + "\r\n")
+			appendChat("assistant", "Der Prompt-Compiler hat keinen gültigen Bildauftrag geliefert. Es wurde nichts generiert. Besprich den gewünschten Inhalt weiter oder versuche den Button erneut.")
+			return
+		}
+		currentPrompt = strings.TrimSpace(prompt)
+		appendLog("Expliziter Button-Klick bestätigt. Bildprompt aus dem Chatverlauf kompiliert; starte jetzt die Bildengine.\r\n")
+		appendChat("assistant", "Bildauftrag bereit. Die Generierung startet jetzt mit dem ausgewählten Modell und den aktuellen Einstellungen.")
+
 		setStatus("Beende den Chatserver und reserviere VRAM für die Bildgenerierung …")
 		stopChatServer()
 		cli := locateExecutable(engineDir, "sd-cli.exe")
 		outDir := outputDir()
 		_ = os.MkdirAll(outDir, 0755)
 		out := filepath.Join(outDir, "FluxStudio_"+time.Now().Format("20060102_150405")+".png")
-		args := []string{"--diffusion-model", filepath.Join(modelDir, m.Diffusion), "--vae", filepath.Join(modelDir, m.VAE), "--llm", filepath.Join(modelDir, m.LLM), "-p", prompt, "--cfg-scale", m.CFG, "--steps", strconv.Itoa(m.Steps), "--sampling-method", "euler", "--backend", "vulkan0", "--auto-fit", "on", "--max-vram", "vulkan0=" + imageVRAMTarget, "-W", strconv.Itoa(w), "-H", strconv.Itoa(h), "-v", "-o", out}
+		args := []string{"--diffusion-model", filepath.Join(modelDir, m.Diffusion), "--vae", filepath.Join(modelDir, m.VAE), "--llm", filepath.Join(modelDir, m.LLM), "-p", currentPrompt, "--cfg-scale", m.CFG, "--steps", strconv.Itoa(m.Steps), "--sampling-method", "euler", "--backend", "vulkan0", "--auto-fit", "on", "--max-vram", "vulkan0=" + imageVRAMTarget, "-W", strconv.Itoa(w), "-H", strconv.Itoa(h), "-v", "-o", out}
 		if m.Sigmas != "" {
 			args = append(args, "--sigmas", m.Sigmas)
 		}
@@ -2268,51 +2589,64 @@ func startGenerate() {
 			mode = "Bildbearbeitung"
 		}
 		setStatus(mode + " mit " + m.Name + " über AMD Vulkan läuft …")
-		appendLog("\r\n" + mode + " / " + m.Name + "\r\nAuflösung: " + strconv.Itoa(w) + " × " + strconv.Itoa(h) + "\r\nVRAM-Budget: " + imageVRAMTarget + " GiB (vulkan0); Auto-fit aktiv.\r\nPrompt: " + prompt + "\r\n")
+		appendLog("\r\n" + mode + " / " + m.Name + "\r\nAuflösung: " + strconv.Itoa(w) + " × " + strconv.Itoa(h) + "\r\nVRAM-Budget: " + imageVRAMTarget + " GiB (vulkan0); Auto-fit aktiv.\r\nPrompt: " + currentPrompt + "\r\n")
 		cmd := exec.Command(cli, args...)
 		cmd.Dir = filepath.Dir(cli)
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		stdout, e := cmd.StdoutPipe()
-		if e != nil {
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
 			setStatus("Engine-Ausgabe konnte nicht geöffnet werden.")
-			appendLog("FEHLER: " + e.Error() + "\r\n")
+			appendLog("FEHLER: " + err.Error() + "\r\n")
 			return
 		}
-		stderr, e := cmd.StderrPipe()
-		if e != nil {
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
 			setStatus("Engine-Fehlerausgabe konnte nicht geöffnet werden.")
+			appendLog("FEHLER: " + err.Error() + "\r\n")
 			return
 		}
-		if e = cmd.Start(); e != nil {
-			setStatus("Bildengine konnte nicht gestartet werden.")
-			appendLog("FEHLER Start sd-cli.exe: " + e.Error() + "\r\n")
+		if err = cmd.Start(); err != nil {
+			setStatus("Bildgenerierung konnte nicht gestartet werden.")
+			appendLog("FEHLER Engine-Start: " + err.Error() + "\r\n")
 			return
 		}
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); streamProcessLog(stdout, "") }()
-		go func() { defer wg.Done(); streamProcessLog(stderr, "[sd-cli] ") }()
-		wg.Wait()
-		if e = cmd.Wait(); e != nil {
-			setStatus("Bildgenerierung fehlgeschlagen. Prüfe das Protokoll.")
-			appendLog("FEHLER sd-cli: " + e.Error() + "\r\n")
+		var readers sync.WaitGroup
+		readers.Add(2)
+		stream := func(r io.Reader, prefix string) {
+			defer readers.Done()
+			sc := bufio.NewScanner(r)
+			sc.Buffer(make([]byte, 4096), 4*1024*1024)
+			for sc.Scan() {
+				line := strings.TrimSpace(sc.Text())
+				if line != "" {
+					appendLog(prefix + line + "\r\n")
+					if strings.Contains(strings.ToLower(line), "sampling") || strings.Contains(line, "%") {
+						setStatus(line)
+					}
+				}
+			}
+			if err := sc.Err(); err != nil {
+				appendLog(prefix + "Ausgabe-Lesefehler: " + err.Error() + "\r\n")
+			}
+		}
+		go stream(stdout, "[Bild] ")
+		go stream(stderr, "[Bild-Fehler] ")
+		waitErr := cmd.Wait()
+		readers.Wait()
+		if waitErr != nil {
+			setStatus("Bildgenerierung fehlgeschlagen. Details stehen im Diagnoseprotokoll.")
+			appendLog("FEHLER Bildgenerierung: " + waitErr.Error() + "\r\n")
 			return
 		}
-		st, e := os.Stat(out)
-		if e != nil || st.Size() < 1000 {
-			setStatus("Es wurde keine gültige Bilddatei erzeugt.")
+		if !fileExists(out) {
+			setStatus("Bildengine wurde beendet, aber die Ausgabedatei fehlt.")
+			appendLog("FEHLER: Bildausgabe fehlt: " + out + "\r\n")
 			return
 		}
 		lastOutput = out
-		// Das Original-Eingabebild bleibt als feste Referenz unverändert. Nur die rechte
-		// Vorschau und lastOutput werden auf das neue Ergebnis aktualisiert.
+		setStatus("Bild erfolgreich generiert: " + filepath.Base(out))
 		postPreview(idOutputPreview, out)
-		if img != "" {
-			setStatus("Fertig. Das Ergebnis wurde gespeichert. Das ursprüngliche Eingabebild bleibt unverändert als Referenz ausgewählt.")
-		} else {
-			setStatus("Fertig. Das Ergebnis wurde gespeichert. Es wurde kein Eingabebild als Referenz verwendet.")
-		}
-		appendLog("Bild erfolgreich gespeichert. Die Eingabereferenz wurde nicht verändert. Chatmodell wird beim nächsten Chat auf Wunsch neu geladen.\r\n")
+		appendLog("Bild erfolgreich gespeichert: " + out + "\r\n")
 	}()
 }
 

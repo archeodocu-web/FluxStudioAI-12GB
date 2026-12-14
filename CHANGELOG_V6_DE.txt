@@ -1,0 +1,8 @@
+V6.4 – MODEL MANAGER
+- Installieren- und Deinstallieren-Schaltflächen für Bild-, Sprach- und Videomodelle.
+- Deinstallieren fragt vor dem Löschen nach und schützt gemeinsame Komponenten sowie Nutzerausgaben.
+- Wan 2.2 TI2V 5B Diffusionsmodell auf Q8_0 angehoben (15-GiB-Videoziel).
+- Bild- und Chat-VRAM-Ziele auf jeweils 12 GiB festgelegt; Videoziel 15 GiB.
+- Modell-Deinstallation löscht keine generierten Inhalte, Projekte oder Engines.
+- Der manuelle Bildstart und die separate Videostartbildvorschau aus V6.3 bleiben erhalten.
+- Segmentierte Videogenerierung über 8 Sekunden ist weiterhin nicht enthalten.

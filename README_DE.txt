@@ -1,84 +1,76 @@
-FLUX STUDIO AI 2.1 – REWORK V5.2 FIXED REFERENCE
-========================================
+FLUX STUDIO AI 3.0 – V6.4 MODEL MANAGER
+====================================
 
-START
------
-Starte FluxStudio_Rework_v5_2.exe aus diesem entpackten Ordner.
-Die bisherige V5.1-Datei liegt als FluxStudio_Rework_v5_1_BACKUP.exe bei und kann bei Bedarf als Rückfallversion genutzt werden. Modellordner und vorhandene Daten bleiben unverändert.
-
-CHAT UND LIVE-BILDBEARBEITUNG
------------------------------
-Flux Studio ist nicht nur ein Chatfenster und erzeugt nicht nur Text.
-Der lokale Qwen3.5-Assistent kann normal mit dir sprechen und Fragen
-beantworten. Sobald du eine konkrete Bildgenerierung oder Bildänderung
-beschreibst, erstellt er einen ausführbaren Bildauftrag und startet die
-lokale Bildengine automatisch.
-
-Beispiele für Änderungen:
-- "Die Farbpalette soll düsterer und stärker entsättigt sein."
-- "Mach den Hintergrund kühler und reduziere den Kontrast."
-- "Entferne den Busch rechts und erhalte die Bildkomposition."
-
-Wenn die erste Chatantwort den technischen Bildauftragsmarker auslässt,
-ruft die Anwendung einen separaten Prompt-Compiler auf. Sollte auch dieser
-keinen Prompt liefern, wird die konkrete Nutzeranweisung direkt an die
-Bildengine weitergegeben. Reine Fragen wie "Wo ist das Bild?" lösen keine
-Generierung aus.
-
-FESTE EINGABEREFERENZ (V5.2)
------------------------------
-Das links angezeigte Eingabebild bleibt unverändert ausgewählt, auch wenn
-mehrere neue Bilder erzeugt werden. Jedes neue Ergebnis erscheint ausschließlich
-rechts unter „Letztes Ergebnis“ und überschreibt niemals die Eingabereferenz.
-Weitere Bildaufträge verwenden weiterhin das ursprünglich ausgewählte
-Eingabebild als Referenz. So kann dessen Stil für mehrere unterschiedliche
-Motive oder Varianten wiederverwendet werden. Die Auswahl wird auch für den
-nächsten Programmstart gespeichert, solange die Quelldatei am selben Pfad liegt.
-
-Soll ein erzeugtes Ergebnis selbst zur neuen Eingabereferenz werden, wähle es
-bewusst über „Bild auswählen …“ aus. „Eingabebild entfernen“ entfernt nur die
-aktuelle Referenz und ihre gespeicherte Pfadangabe; vorhandene Ergebnisse bleiben
-erhalten.
-
-FEHLERBEHEBUNGEN
-----------------
-1. Chat HTTP 500
-   Jede Anfrage enthält genau eine Systemnachricht an Position 0. Unzulässige
-   weitere system-Rollen werden aus dem Gesprächsverlauf herausgefiltert.
-
-2. Doppelte Chat-Eingabe
-   Ein einziger Gesprächsverlauf und ein einziges Feld "Deine Nachricht".
-   Das separate große Bildauftragsfeld ist entfernt.
-
-3. Rechte Bildvorschau
-   Die Vorschau wird mit CreateDIBSection aufgebaut. Das beseitigt die zuvor
-   protokollierten SetDIBits-Fehler mit 0 kopierten Scanlines. Änderungen an
-   den Vorschau-Controls werden an den UI-Thread übergeben; alte Bilder
-   bleiben sichtbar, bis ein neuer Bitmap-Frame fertig ist.
-
-ENTHALTEN
+ÜBERBLICK
 ---------
-- FLUX.2 Klein 9B Q4_0
-- FLUX.2 Klein Base 9B Q4_0
-- Qwen-Image 2.1 Turbo Q5_0
-- Qwen3.5-9B IQ4_XS als lokaler Chat- und Bildverständnis-Assistent
-- llama.cpp Vulkan-Chatengine und stable-diffusion.cpp Vulkan-Bildengine
-- AMD-Vulkan-/GPU-Erkennung, RAM-Anzeige und Debug-Protokoll
+V6.4 baut auf V6.3 auf. Der Chat bleibt strikt von der Bildgenerierung getrennt:
+Nur die Schaltfläche „Bild jetzt generieren“ startet die Bildengine. Das im
+Videotab ausgewählte Startbild wird separat über der Videowiedergabe angezeigt.
 
-BESTEHENDE MODELLE UND DATEN
-----------------------------
-Die Anwendung verwendet dieselben lokalen Verzeichnisse und löscht keine
-installierten Modelle:
-  %LOCALAPPDATA%\FluxStudio\image-engine\
-  %LOCALAPPDATA%\FluxStudio\chat-engine\
-  %LOCALAPPDATA%\FluxStudio\models\
-  %LOCALAPPDATA%\FluxStudio\logs\FluxStudio.log
-
-BUILD- UND TESTSTATUS
+NEUE MODELLVERWALTUNG
 ---------------------
-Windows x64 GUI-Build: erfolgreich.
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...: erfolgreich.
-Die Anwendung wurde in dieser Umgebung nicht auf deiner AMD RX 9060 XT
-mit den installierten Modellen ausgeführt. Bitte zunächst mit einer
-unkritischen Bildänderung testen. Die alte Version und Modellordner nicht
-löschen, bis der lokale Test abgeschlossen ist.
+Für Bild-, Sprach- und Videomodelle gibt es jeweils Installieren- und
+Deinstallieren-Schaltflächen. Die Deinstallation bezieht sich auf das aktuell
+ausgewählte Modell und fragt vor dem Löschen nach. Gemeinsam genutzte
+Bildmodell-Komponenten bleiben erhalten, solange ein anderes Bildmodell sie
+benötigt. Beim Chatmodell werden Modell-Shards und der zugehörige Projektor
+entfernt; die llama.cpp-Engine bleibt installiert. Beim Videomodell werden die
+Wan-Gewichte entfernt; die Videoengine bleibt installiert.
+
+Generierte Bilder, Videos, Chatverläufe, Startbildreferenzen und Projekte werden
+bei der Modell-Deinstallation nicht gelöscht.
+
+VRAM-ZIELE
+----------
+- Bildgeneration: bis zu 12 GiB VRAM.
+- Sprachmodell / Chat: bis zu 12 GiB VRAM.
+- Videogeneration: bis zu 15 GiB VRAM.
+
+Die Modellaufgaben laufen einzeln. Vor einer GPU-intensiven Aufgabe wird die
+vorherige Modell-Sitzung beendet; Auto-Fit / Offloading passt die Belegung an.
+Die Zielwerte sind Budgets und keine Garantie, dass jede Auflösung, jeder
+Kontext oder jeder Treiberlauf fehlerfrei funktioniert.
+
+VORGESEHENE STANDARDMODELLE
+---------------------------
+Bild: FLUX.3 Image Klein Q8_0, mit Qwen3-VL-4B-Instruct Q4_K_M und FLUX-VAE.
+Sprachmodell: Qwen4 35B-A3B Q4_K_M mit Q8-Projektor. Das Modell benötigt laut
+Profil mindestens 48 GiB System-RAM; bei weniger RAM ist Qwen3.5 9B IQ4_XS
+als kleineres Profil verfügbar.
+Video: Wan 2.2 TI2V 5B Q8_0 mit Wan-VAE und UMT5-XXL-Encoder Q4_K_M. Der
+Diffusions-GGUF-Download ist rund 5,4 GB groß. SHA-256 wird geprüft.
+
+Wan Q8_0-Quelle: QuantStack/Wan2.2-TI2V-5B-GGUF, fest gepinnte Revision
+57437632ddd08bdcbd1508c866aa22e126ed51d2.
+
+INSTALLATION
+------------
+Die Bild- und Videoengine werden lokal als Windows-Vulkan-Laufzeiten installiert.
+Die Modellgewichte werden in %LOCALAPPDATA%\FluxStudio\models\ abgelegt.
+Für den Build sind Go 1.23+ und CGO_ENABLED=0 erforderlich. Python, Git und WSL
+sind für den nativen stable-diffusion.cpp-Videopfad nicht erforderlich.
+
+VIDEO-LIMITIERUNG
+-----------------
+Wan 2.2 TI2V 5B ist in dieser Version weiterhin als Ein-Chunk-Workflow
+eingerichtet. Der bisherige Ablauf ist auf ungefähr 3–5 Sekunden je Auftrag
+ausgelegt. Zuverlässige Segmentierung und Zusammenführung für Videos über
+8 Sekunden ist noch nicht implementiert; die UI-Optionen 6/8 Sekunden sind
+daher nicht als funktionsfähig zugesichert.
+
+LOKALE VERZEICHNISSE
+--------------------
+Anwendungsdaten und Laufzeiten: %LOCALAPPDATA%\FluxStudio\
+Modellgewichte: %LOCALAPPDATA%\FluxStudio\models\
+Video-Ausgaben: %USERPROFILE%\Pictures\FluxStudio\Videos\
+Protokolle: %LOCALAPPDATA%\FluxStudio\logs\
+
+TESTSTATUS
+----------
+- Windows-x64-Cross-Testbuild (Go 1.23, CGO_ENABLED=0): erstellt.
+- GOOS=windows GOARCH=amd64 go test ./...: erfolgreich (keine Testdateien).
+- Native Ausführung, Vulkan-Inferenz und Media-Foundation-Wiedergabe auf dem
+  Zielrechner wurden in dieser Umgebung nicht getestet.
+- Q8_0 ist für den Videodiffusionskern eingestellt; ob das 15-GiB-Budget bei
+  der gewählten Auflösung und den Aktivierungen eingehalten wird, muss auf der
+  RX 9060 XT praktisch geprüft werden.

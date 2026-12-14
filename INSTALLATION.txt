@@ -1,0 +1,20 @@
+FLUX STUDIO AI 3.0 – V6.4 MODEL MANAGER
+
+Start:
+  FluxStudioAI_3.0_V6.4_ModelManager.exe
+
+Neue Modellverwaltung:
+- Für das ausgewählte Bildmodell gibt es „Bildmodell deinstallieren“.
+- Für das ausgewählte Sprachmodell gibt es „Sprachmodell deinstallieren“.
+- Im Videotab gibt es „Videomodell deinstallieren“.
+- Jede Deinstallation verlangt eine Bestätigung; die Voreinstellung ist Nein.
+- Modell-Deinstallation löscht keine generierten Bilder/Videos, Projekte oder Chatverläufe.
+
+VRAM-Zielwerte:
+- Bildgeneration: bis zu 12 GiB.
+- Sprachmodell / Chat: bis zu 12 GiB.
+- Videogeneration: bis zu 15 GiB.
+
+Weitere Details und Einschränkungen stehen in README_DE.txt.
+Der Build ist ein Windows-x64-Cross-Build. Native Ausführung, GPU-Inferenz
+und Media-Foundation-Wiedergabe wurden hier nicht auf einem Windows-PC getestet.

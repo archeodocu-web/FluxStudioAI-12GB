@@ -8,7 +8,7 @@ licenses and terms. Consult the corresponding upstream repository before use.
 1. stable-diffusion.cpp
    Project: https://github.com/leejet/stable-diffusion.cpp
    License: MIT License (upstream project)
-   Purpose: Image-generation runtime, downloaded as a Windows Vulkan release.
+   Purpose: Native local Windows Vulkan inference runtime for image and video.
 
 2. llama.cpp
    Project: https://github.com/ggml-org/llama.cpp
@@ -49,5 +49,27 @@ licenses and terms. Consult the corresponding upstream repository before use.
    The repository identifies its GGUF conversion as Apache License 2.0. Review
    the original Qwen3.5 model license and conversion notices.
 
+9. Wan 2.2 TI2V 5B Q4_0 GGUF
+   Repository: https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF
+   The repository identifies the model as Apache License 2.0.
+   Model VAE: https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged
+   Model text encoder: https://huggingface.co/city96/umt5-xxl-encoder-gguf
+   Review the license and model-card terms of each repository before use.
+
 Flux Studio AI is not affiliated with or endorsed by AMD, NVIDIA, Black Forest
-Labs, Alibaba/Qwen, llama.cpp or stable-diffusion.cpp maintainers.
+Labs, Alibaba/Qwen, Comfy-Org, Hugging Face model contributors, llama.cpp or
+stable-diffusion.cpp maintainers.
+
+10. FLUX.3 Image Klein GGUF and Qwen3-VL 4B text encoder
+    FLUX.3 GGUF: https://huggingface.co/leejet/flux-3-image-klein-GGUF
+    Original FLUX.3 model: https://huggingface.co/black-forest-labs/flux-3-image-klein
+    The quantized image weights follow the FLUX Kommunity License v1.0. Review
+    the original license and usage conditions before use.
+    Qwen3-VL 4B: https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF
+    Review the Qwen model license and repository notices.
+
+11. Qwen4-35B-A3B GGUF and vision projector
+    GGUF: https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF
+    Original model: https://huggingface.co/Qwen/Qwen4-35B-A3B
+    The official source model is identified as Apache License 2.0. Review the
+    model card and the GGUF conversion repository before use.
